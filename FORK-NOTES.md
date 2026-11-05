@@ -1,16 +1,15 @@
 # Fork 说明(自用构建)
 
 上游: https://github.com/QuantumNous/new-api
-基础标签: `v1.0.0-rc.47`(upstream/main 至 34003e9c2,rc.47 后 6 个修复提交,2026-10-26 合入)
-分支: `custom/rc47-gemini-embed-usage`
+基础标签: `v1.0.0-rc.48`(upstream/main 与 tag 同点 706144769,2026-11-05 合入)
+分支: `custom/rc48-gemini-embed-usage`
 
 ## 改动内容
 
-`relay/channel/gemini/relay-gemini-native.go` — `NativeGeminiEmbeddingHandler`:
-原生 `:embedContent` 响应含 `usageMetadata.promptTokenCount` 时优先采用,替代原实现中的本地文本预计数。
-背景:纯图片嵌入请求无文本可本地计数,原实现恒记 0;PR #1537 的"Gemini 不返回 Embedding 统计"前提已过时。
-`batchEmbedContents` 上游无 usageMetadata,回退原逻辑。
-rc.47 上游仍未修,补丁保留(2026-10-26 复查)。
+~~`relay/channel/gemini/relay-gemini-native.go` gemini usageMetadata 补丁~~ **已弃用(2026-11-05)**:
+上游 PR #8182 随 rc.48 收编,且覆盖面更全——原生 `:embedContent` 与 `batchEmbedContents` 双路径均优先采用
+`usageMetadata`(含 `promptTokenDetails` 明细),非原生路径(`GeminiEmbeddingHandler`)同步修复;
+fork 版补丁(仅原生单请求路径,gjson 后处理)已从合并结果中移除,`relay-gemini-native.go` 与上游一致。
 
 ## Fork 功能:请求详情日志(2026-10-16 新增)
 
@@ -45,7 +44,7 @@ rc.47 上游仍未修,补丁保留(2026-10-26 复查)。
 ## 构建与部署
 
 - 推送 `custom/**` 分支或手动触发 `Build custom image` workflow
-- 产物: `ghcr.io/anyuluo996/new-api:rc47-gemini-embed-usage` + Release 附件镜像 tar.gz(docker load 兜底)
+- 产物: `ghcr.io/anyuluo996/new-api:rc48-gemini-embed-usage` + Release 附件镜像 tar.gz(docker load 兜底)
 - wo4: `/root/new-api/docker-compose.yml` 的 image 字段指向上述镜像
 
 ## 升级到新上游版本时
@@ -73,3 +72,13 @@ rc.47 上游仍未修,补丁保留(2026-10-26 复查)。
 - `model/ability.go`、`relay/helper/price.go`、`relay/common/relay_info.go`、`middleware/distributor.go` 等其余冲突面自动合并,无手工处置
 - 上游重点变更:Go 1.26.10(CVE-2026-111943)、scoped access tokens 替换 dashboard access token、admin 用户管理 step-up 验证、prompt cache 计费修正(#7965/#7909/#8010)、Claude 流式保活与 Responses 断连误报修复、新增 `tokenkit` 子模块(Dockerfile 构建需 checkout)
 - 验证:`go build ./...`、`cd relaykit && GOWORK=off go build ./...`、`go vet` relay/channel+middleware+model 通过;fork 功能测试(body_capture/request_detail/model_route)通过;`relay/channel` 整包测试中 `TestUpstreamGetBody_HTTP2CannotRetryWithoutGetBody` 在 Windows 本地偶发失败(wsarecv 连接复位),合并前 rc45 分支同样复现,系平台 flake 与合并无关,CI(Linux)不受影响
+
+### rc.47→rc.48 合并记录(2026-11-05)
+
+合并 `upstream/main`(与 rc.48 tag 同点 706144769,无发布后修复,含 #8182/#8200 等),冲突与处置:
+
+- `middleware/distributor.go`:上游把 `pinnedEndpointCandidateForChannel` 返回值从 candidate 结构改为 index,并重写 pinned endpoint 块体(新增 previousPlugin/selected/generation 与 PinnedRoute 分支)。处置:保留 fork 的 `ContextKeyRoutedModel` 路由改写两行,块体整体取上游新版
+- `relay/channel/gemini/relay-gemini-native.go`:上游 #8182 重写 `NativeGeminiEmbeddingHandler`(双路径 usageMetadata 优先 + `buildUsageFromGeminiMetadata`),fork 的 gjson 后处理补丁语义被完全覆盖,直接取上游版本,补丁弃用
+- 其余冲突面(`common/constants.go`、`router/*`、`relay/common/relay_info.go`、6 个 i18n locales)自动合并无手工处置;`model/ability.go`、`model/channel_cache.go`、`relay/channel/api_request.go` 上游自 merge-base(34003e9c2)起未改动,fork 侧无冲突
+- 上游重点变更:Redis 用户/令牌/会话缓存签名(#8200,多节点需整体升级,单机无影响,旧缓存自动回读 DB)、gemini embedding usageMetadata 计费(#8182)、`cache_creation_input_tokens` 计费修复(#7909)、任务模型"价格待处理"提醒、请求改写仅动需改字段(字段顺序/数字保持原样)、任务插件厂商原生路径接入(#8117,Kling/Vidu/MiniMax/方舟带 callback_url 的请求会被拒)、Vertex v1beta1 开关、Azure Responses WebSocket、gemini-4-argon 思考强度、DOMPurify 3.4.17 / go-jose 4.1.6 升级
+- 验证:`go build ./...`、`cd relaykit && GOWORK=off go build ./...`、`go vet` relay/channel+middleware+model 通过;fork 功能测试(request_detail capture 5 项/model_route/model_route_setting)与 `relay/channel/gemini`、`relaykit/dto` 测试通过;上游新测试 `TestAccessAndPanicLogsFollowLogRotation`(#8098 日志轮转)在 Windows 本地失败,纯 upstream/main worktree 同样复现,系上游/平台问题与合并无关,CI(Linux)不受影响
