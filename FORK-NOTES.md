@@ -1,8 +1,8 @@
 # Fork 说明(自用构建)
 
 上游: https://github.com/QuantumNous/new-api
-基础标签: `v1.0.0-rc.48`(upstream/main 与 tag 同点 706144769,2026-11-05 合入)
-分支: `custom/rc48-gemini-embed-usage`
+基础标签: `v1.0.0-rc.51`(upstream/main 与 tag 同点 c9c6da27,2026-11-13 合入)
+分支: `custom/rc51-gemini-embed-usage`
 
 ## 改动内容
 
@@ -82,3 +82,14 @@ fork 版补丁(仅原生单请求路径,gjson 后处理)已从合并结果中移
 - 其余冲突面(`common/constants.go`、`router/*`、`relay/common/relay_info.go`、6 个 i18n locales)自动合并无手工处置;`model/ability.go`、`model/channel_cache.go`、`relay/channel/api_request.go` 上游自 merge-base(34003e9c2)起未改动,fork 侧无冲突
 - 上游重点变更:Redis 用户/令牌/会话缓存签名(#8200,多节点需整体升级,单机无影响,旧缓存自动回读 DB)、gemini embedding usageMetadata 计费(#8182)、`cache_creation_input_tokens` 计费修复(#7909)、任务模型"价格待处理"提醒、请求改写仅动需改字段(字段顺序/数字保持原样)、任务插件厂商原生路径接入(#8117,Kling/Vidu/MiniMax/方舟带 callback_url 的请求会被拒)、Vertex v1beta1 开关、Azure Responses WebSocket、gemini-4-argon 思考强度、DOMPurify 3.4.17 / go-jose 4.1.6 升级
 - 验证:`go build ./...`、`cd relaykit && GOWORK=off go build ./...`、`go vet` relay/channel+middleware+model 通过;fork 功能测试(request_detail capture 5 项/model_route/model_route_setting)与 `relay/channel/gemini`、`relaykit/dto` 测试通过;上游新测试 `TestAccessAndPanicLogsFollowLogRotation`(#8098 日志轮转)在 Windows 本地失败,纯 upstream/main worktree 同样复现,系上游/平台问题与合并无关,CI(Linux)不受影响
+
+### rc.48→rc.51 合并记录(2026-11-13)
+
+合并 `upstream/main`(与 rc.51 tag 同点 c9c6da27,无发布后修复,rc.49/rc.50/rc.51 共 30 个提交),冲突与处置:
+
+- `relay/channel/api_request.go`:上游 #8271 引入 `RequestSigner` 接口,`DoApiRequest`/`DoFormRequest` 在 `doRequest` 前新增 `signUpstreamRequest(...)` 调用。处置:union 保留——上游签名调用在前,fork 的 `upstreamStart := time.Now()` 耗时打点紧随其后(两处同型)
+- `relay/common/relay_info.go` `InitChannelMeta`:上游新增 `providerPlugin` 判定(task plugin 渠道强制 `APITypeProviderPlugin`),fork 的 `ContextKeyRoutedModel` 路由改写 `upstreamModelName` 块保留,两者并存,后续引用(`ChannelMeta.UpstreamModelName` 与 pass-through 判定)均不受影响
+- `web/src/features/system-settings/request-policies/section-registry.tsx`:上游 #8271 重构请求策略页,把 Request checks 区块迁出该注册表(迁至安全设置),fork 的 model-routing 区块与 `ModelRoutingSection` 导入保留,`RequestChecksSection` 导入随上游删除
+- 6 个 `web/src/i18n/locales/*.json`:同字母序位置双方各插 key,union 双保留;三方语义校验通过——fork 新增 key 全保留、上游新增 key 全保留、上游删除的 70 个插件市场旧文案 key(#8271 重构换文案)正确应用删除且 fork 代码零引用;上游删 key 致 union 后出现"fork 末尾无逗号 key 拼接上游首 key"缺逗号,已按 JSON 相邻 key 规则补齐
+- 上游重点变更:任务插件体系大重构(#8271 provider/request 插件 + 社区插件市场)、MoeForge moejs/moego 升级与请求体按需流式读取(#8311)、moego v0.1.0-alpha.3 修复无 AVX x86-64 SIGILL 崩溃(#8322)、Redis 用户/令牌缓存跨槽修复(#8218)、Vertex SA token 缓存至过期、多 key 渠道恢复与手动禁用保持、DeepSeek Responses reasoning 补全/developer role 映射(#8162/#8287)、高级自定义渠道 DeepSeek 搜索抓取路径(#8250)、`HOST` env 监听地址(#8269)、易支付 RSA 签名(#8291)、gpt-image-2.6 复杂度转发(#8208)、`SQLITE_PATH` 纯路径修复
+- 验证:`go build ./...`、`cd relaykit && GOWORK=off go build ./...`、`go vet` relay/channel+middleware+model 通过;fork 功能测试(request_detail capture/model_route/model_route_setting)与 `relay/channel/gemini`、`relaykit/dto` 测试通过
