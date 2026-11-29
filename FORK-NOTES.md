@@ -1,8 +1,8 @@
 # Fork 说明(自用构建)
 
 上游: https://github.com/QuantumNous/new-api
-基础标签: `v1.0.0-rc.51`(upstream/main 与 tag 同点 c9c6da27,2026-11-13 合入)
-分支: `custom/rc51-gemini-embed-usage`
+基础标签: `v1.0.0-rc.52`(upstream/main 与 tag 同点 04dfcbb7,2026-11-29 合入)
+分支: `custom/rc52-gemini-embed-usage`
 
 ## 改动内容
 
@@ -44,7 +44,7 @@ fork 版补丁(仅原生单请求路径,gjson 后处理)已从合并结果中移
 ## 构建与部署
 
 - 推送 `custom/**` 分支或手动触发 `Build custom image` workflow
-- 产物: `ghcr.io/anyuluo996/new-api:rc48-gemini-embed-usage` + Release 附件镜像 tar.gz(docker load 兜底)
+- 产物: `ghcr.io/anyuluo996/new-api:rc52-gemini-embed-usage` + Release 附件镜像 tar.gz(docker load 兜底)
 - wo4: `/root/new-api/docker-compose.yml` 的 image 字段指向上述镜像
 
 ## 升级到新上游版本时
@@ -92,4 +92,13 @@ fork 版补丁(仅原生单请求路径,gjson 后处理)已从合并结果中移
 - `web/src/features/system-settings/request-policies/section-registry.tsx`:上游 #8271 重构请求策略页,把 Request checks 区块迁出该注册表(迁至安全设置),fork 的 model-routing 区块与 `ModelRoutingSection` 导入保留,`RequestChecksSection` 导入随上游删除
 - 6 个 `web/src/i18n/locales/*.json`:同字母序位置双方各插 key,union 双保留;三方语义校验通过——fork 新增 key 全保留、上游新增 key 全保留、上游删除的 70 个插件市场旧文案 key(#8271 重构换文案)正确应用删除且 fork 代码零引用;上游删 key 致 union 后出现"fork 末尾无逗号 key 拼接上游首 key"缺逗号,已按 JSON 相邻 key 规则补齐
 - 上游重点变更:任务插件体系大重构(#8271 provider/request 插件 + 社区插件市场)、MoeForge moejs/moego 升级与请求体按需流式读取(#8311)、moego v0.1.0-alpha.3 修复无 AVX x86-64 SIGILL 崩溃(#8322)、Redis 用户/令牌缓存跨槽修复(#8218)、Vertex SA token 缓存至过期、多 key 渠道恢复与手动禁用保持、DeepSeek Responses reasoning 补全/developer role 映射(#8162/#8287)、高级自定义渠道 DeepSeek 搜索抓取路径(#8250)、`HOST` env 监听地址(#8269)、易支付 RSA 签名(#8291)、gpt-image-2.6 复杂度转发(#8208)、`SQLITE_PATH` 纯路径修复
+- 验证:`go build ./...`、`cd relaykit && GOWORK=off go build ./...`、`go vet` relay/channel+middleware+model 通过;fork 功能测试(request_detail capture/model_route/model_route_setting)与 `relay/channel/gemini`、`relaykit/dto` 测试通过
+
+### rc.51→rc.52 合并记录(2026-11-29)
+
+合并 `upstream/main`(与 rc.52 tag 同点 04dfcbb7,无发布后修复,rc.52 共 50 个提交),冲突与处置:
+
+- 仅 6 个 `web/src/i18n/locales/*.json` 冲突,首次改用三方 JSON union 脚本解决:以上游版本为基(顺序/取值/删除全部随上游),按 merge-base 差集补回 fork 新增的 62 个 key(请求详情 + 模型路由文案);上游净增 68(7751→7819,含删除),合并后 7881;六语言 JSON 解析与 fork key 抽查通过
+- 其余冲突面(`model/ability.go`、`middleware/distributor.go`、`relay/common/relay_info.go`、`relay/channel/api_request.go`、`model/option.go`、`router/api-router.go`、`middleware/access_token_routes.go`、`controller/model.go`)本次上游改动未触及 fork 插入行,全部自动合并,无手工处置
+- 上游重点变更:私有安全修复(2026-11-27 Merge commit from fork)、已删用户 API key 返回 401(#8381)、匿名请求公开分组接口跳过用户分组查询(#8461)、Epay RSA 回调校验 partner ID(#8422)、请求触发错误不再自动禁用渠道(#8345)、Gemini usageMetadata 回报 cached tokens(#8333)、`thinking_tokens` 映射 reasoning_tokens(#8431)、Gemini audio inlineData 按长度计费(#8193)、插件 API v1 拆分独立模块 pluginkit(#8475)、Responses → Anthropic Messages 路由转换(#8465)、提供商插件路由按渠道开关(#8482)、全组缺模型返回 404(#8480,与模型路由语义交互——别名在缓存构建期注入 `group2model2channels`,命中前不会走到该分支,合并后已跑 model_route 测试)、MiniMax-H3-Max(#8453)、kling-4.0 横竖幅(#8348)
 - 验证:`go build ./...`、`cd relaykit && GOWORK=off go build ./...`、`go vet` relay/channel+middleware+model 通过;fork 功能测试(request_detail capture/model_route/model_route_setting)与 `relay/channel/gemini`、`relaykit/dto` 测试通过
