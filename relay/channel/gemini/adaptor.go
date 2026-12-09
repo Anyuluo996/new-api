@@ -160,6 +160,12 @@ func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
 
 func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 
+	// The Decisions API is v1beta-only and takes the model in the body, not
+	// the path.
+	if info.RelayMode == constant.RelayModeGeminiDecisions {
+		return fmt.Sprintf("%s/v1beta/decisions", info.ChannelBaseUrl), nil
+	}
+
 	version := model_setting.GetGeminiVersionSetting(info.UpstreamModelName)
 
 	if strings.HasPrefix(info.UpstreamModelName, "imagen") {

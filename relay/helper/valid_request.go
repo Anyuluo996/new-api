@@ -43,6 +43,8 @@ func GetAndValidateRequest(c *gin.Context, format types.RelayFormat) (request dt
 		request, err = GetAndValidateAlphaSearchRequest(c)
 	case types.RelayFormatDeepSeekTools:
 		request, err = GetAndValidateDeepSeekToolsRequest(c)
+	case types.RelayFormatGeminiDecisions:
+		request, err = GetAndValidateGeminiDecisionsRequest(c)
 
 	case types.RelayFormatOpenAIImage:
 		request, err = GetAndValidOpenAIImageRequest(c, relayMode)
@@ -429,6 +431,18 @@ func GetAndValidateGeminiBatchEmbeddingRequest(c *gin.Context) (*dto.GeminiBatch
 	request := &dto.GeminiBatchEmbeddingRequest{}
 	err := common.UnmarshalBodyReusableNoCopy(c, request)
 	if err != nil {
+		return nil, err
+	}
+	return request, nil
+}
+
+func GetAndValidateGeminiDecisionsRequest(c *gin.Context) (*dto.GeminiDecisionsRequest, error) {
+	request := &dto.GeminiDecisionsRequest{}
+	err := common.UnmarshalBodyReusableNoCopy(c, request)
+	if err != nil {
+		return nil, err
+	}
+	if err := request.Validate(); err != nil {
 		return nil, err
 	}
 	return request, nil
