@@ -19,9 +19,9 @@ type RequestDetail struct {
 	UserId       int    `json:"user_id" gorm:"index;default:0"`
 	Username     string `json:"username" gorm:"default:''"`
 	TokenId      int    `json:"token_id" gorm:"index;default:0"`
-	TokenName    string `json:"token_name" gorm:"default:''"`
 	ChannelId    int    `json:"channel_id" gorm:"index;default:0"`
-	ModelName    string `json:"model_name" gorm:"default:''"`
+	ModelName    string `json:"model_name" gorm:"index:idx_request_details_model_name;default:''"`
+	TokenName    string `json:"token_name" gorm:"index:idx_request_details_token_name;default:''"`
 	Endpoint     string `json:"endpoint" gorm:"type:varchar(128);default:''"`
 	IsStream     bool   `json:"is_stream"`
 	StatusCode   int    `json:"status_code" gorm:"default:0"`
@@ -92,18 +92,64 @@ func buildRequestDetailQuery(filter RequestDetailFilter) *gorm.DB {
 	return tx
 }
 
-// requestDetailLogJoin 关联同 request_id 的消费日志取 token 用量。
+// requestDetailLogJoin 关联同 request_id 的消费日志取 token 用量(单条正文查询用)。
 // RequestDetail 与 Log 同在 LOG_DB,join 成立;ClickHouse 日志库不支持此表(写入已短路)。
 const requestDetailLogJoin = "LEFT JOIN logs ON logs.request_id = request_details.request_id AND logs.type = ?"
 
-// requestDetailListColumns 列表查询列(不含 body 正文,控制页重);
-// token 用量来自同 request_id 的消费日志。
+// requestDetailListColumns 列表查询列(不含 body 正文与 token 用量,控制页重);
+// token 用量由 fillRequestDetailTokenUsage 按页批量回填。
 const requestDetailListColumns = "request_details.id, request_details.created_at, request_details.request_id, " +
 	"request_details.user_id, request_details.username, request_details.token_id, request_details.token_name, " +
 	"request_details.channel_id, request_details.model_name, request_details.endpoint, request_details.is_stream, " +
 	"request_details.status_code, request_details.use_time, request_details.truncated, " +
-	"request_details.use_time_ms, request_details.first_response_ms, request_details.upstream_ms, " +
-	"IFNULL(MAX(logs.prompt_tokens), 0) AS prompt_tokens, IFNULL(MAX(logs.completion_tokens), 0) AS completion_tokens"
+	"request_details.use_time_ms, request_details.first_response_ms, request_details.upstream_ms"
+
+// fillRequestDetailTokenUsage 批量回填本页记录关联消费日志里的 token 用量。
+// 旧实现对全量过滤集 LEFT JOIN logs + GROUP BY(37 万行约 2.6s),改为分页后
+// 按本页 request_id 批量点查(走 idx_logs_request_id),语义与原 MAX() 一致。
+func fillRequestDetailTokenUsage(details []*RequestDetail) error {
+	if len(details) == 0 {
+		return nil
+	}
+	requestIds := make([]string, 0, len(details))
+	for _, detail := range details {
+		if detail.RequestId != "" {
+			requestIds = append(requestIds, detail.RequestId)
+		}
+	}
+	if len(requestIds) == 0 {
+		return nil
+	}
+	var usages []struct {
+		RequestId        string
+		PromptTokens     int
+		CompletionTokens int
+	}
+	err := LOG_DB.Model(&Log{}).
+		Select("logs.request_id, MAX(logs.prompt_tokens) AS prompt_tokens, MAX(logs.completion_tokens) AS completion_tokens").
+		Where("logs.type = ?", LogTypeConsume).
+		Where("logs.request_id IN ?", requestIds).
+		Group("logs.request_id").
+		Scan(&usages).Error
+	if err != nil {
+		return err
+	}
+	type tokenUsage struct {
+		prompt     int
+		completion int
+	}
+	byRequestId := make(map[string]tokenUsage, len(usages))
+	for _, usage := range usages {
+		byRequestId[usage.RequestId] = tokenUsage{prompt: usage.PromptTokens, completion: usage.CompletionTokens}
+	}
+	for _, detail := range details {
+		if usage, ok := byRequestId[detail.RequestId]; ok {
+			detail.PromptTokens = usage.prompt
+			detail.CompletionTokens = usage.completion
+		}
+	}
+	return nil
+}
 
 // GetAllRequestDetails 分页列出详情记录;列表不含 body,正文用 GetRequestDetailBody 单独取。
 func GetAllRequestDetails(filter RequestDetailFilter, startIdx int, num int) ([]*RequestDetail, int64, error) {
@@ -115,12 +161,16 @@ func GetAllRequestDetails(filter RequestDetailFilter, startIdx int, num int) ([]
 	}
 	err := tx.
 		Select(requestDetailListColumns).
-		Joins(requestDetailLogJoin, LogTypeConsume).
-		Group("request_details.id").
 		Order("request_details.id desc").
 		Limit(num).Offset(startIdx).
 		Find(&details).Error
-	return details, total, err
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := fillRequestDetailTokenUsage(details); err != nil {
+		return nil, 0, err
+	}
+	return details, total, nil
 }
 
 func GetRequestDetailBody(id int) (*RequestDetail, error) {

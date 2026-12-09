@@ -26,6 +26,7 @@ fork 版补丁(仅原生单请求路径,gjson 后处理)已从合并结果中移
   - `GET /api/request_detail/:id` — 含完整请求/响应体
 - **WebUI**: 侧边栏「使用日志」分组 → 「请求详情」(`RequiredRole ADMIN`),`/usage-logs/details`;feature 代码在 `web/src/features/usage-logs/request-details/`,列表 + 筛选(模型/渠道/用户/令牌/请求 ID/时间)+ 详情弹窗(JSON 美化 + 复制);侧边栏显隐跟随「通用日志」模块配置
 - **注意**: 内容为明文 prompt/回复,体量约每请求 KB 级 × 全部 relay 流量,开启前评估磁盘;表格随启动 AutoMigrate 自动建;落库前对请求/响应体做 `strings.ToValidUTF8` 合法化(截断切在多字节字符中间或客户端坏字节会触发 MySQL 1366 丢整条记录,10/19 修复)
+- **读取优化(2026-12-09)**: 列表查询原对全量过滤集 `LEFT JOIN logs + GROUP BY`,37 万行时整页物化约 2.6s(COUNT 另占 0.4s);改为两步——分页查询去 JOIN(主键倒序,毫秒级)+ 按本页 request_id 批量点查 logs 回填 token 用量(走 `idx_logs_request_id`,MAX 语义不变);新增 `idx_request_details_model_name` / `idx_request_details_token_name` 索引(过滤 + id 倒序免 filesort,随启动 AutoMigrate 自动加);API 字段结构不变,前端无需改动;单条正文查询(`GetRequestDetailBody`)保留原 join(单行,毫秒级);查询侧测试补于 `model/request_detail_test.go`(分页/过滤/多消费日志 MAX 语义/索引存在性)。Windows 本地 `controller` 包 `TestAuditDatabaseMatrix`/`TestAdminUserRiskOperations*` 因 SQLite `audit.db` 句柄未释放致 `TempDir` 清理失败,干净树同样复现,系平台清理竞态,CI(Linux)不受影响
 
 ## Fork 功能:模型路由(2026-10-19 新增)
 
