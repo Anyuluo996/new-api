@@ -36,4 +36,9 @@ var builtinBillingExpr = map[string]string{
 	// requests each, the same pricing page. The calls carry no tokens.
 	constant.DeepSeekSearchModel: `tier("request", fixed(0.00075))`,
 	constant.DeepSeekFetchModel:  `tier("request", fixed(0.00075))`,
+	// https://aistudio.google.com/docs/decisions-api (2026-11-11). Decisions
+	// bills the shared input once per request at $0.10 per 1M tokens; output
+	// tokens are always zero and cache reads are not priced separately, so
+	// cached tokens stay in p at the same input rate.
+	"gemini-decision-1": `tier("base", p * 0.1)`,
 }

@@ -41,6 +41,19 @@ fork 版补丁(仅原生单请求路径,gjson 后处理)已从合并结果中移
 - **WebUI**: 系统设置 → 请求策略 → 「模型路由」(`web/src/features/system-settings/request-policies/model-routing/`),规则表+编辑弹窗+启停开关,保存走 `PUT /api/option/`(Root 权限);i18n 六语言已补
 - **注意**: 别名勿与现有真实模型重名(重名时真实模型优先);别名不进渠道模型列表/能力表,纯运行时展开
 
+## Fork 功能:Gemini Decisions API 透传(2026-12-09 新增)
+
+把 Google Decisions API(决策模型 `gemini-decision-1`,yes/no、choice、score 校准概率打分,非生成式,2026-11-11 发布)暴露为网关原生端点 `POST /v1beta/decisions`。上游只认该专用端点,generateContent 形式的调用返回 404;上游 new-api 维护者明确"新厂商协议插件优先、暂不收原生 relay"(PR #7797 被关,decisions 插件无时间表),故在 fork 实现。
+
+- **路由**: `router/relay-router.go` `/v1beta` 组新增 `POST /decisions`(与 generateContent 同中间件链:TokenAuth → ModelRequestRateLimit → Distribute → RequestDetailCapture,请求详情日志自动生效);`relay/constant/relay_mode.go` 新增 `RelayModeGeminiDecisions` + 路径映射;`controller/relay.go` 重试循环按 `RelayFormatGeminiDecisions` 分发
+- **鉴权**: `middleware/auth.go` TokenAuth 的 gemini 风格取 key(`?key=` / `x-goog-api-key` header)路径列表扩展到 `/v1beta/decisions`,google-genai SDK 可直接指向网关;OpenAI 风格 `Authorization: Bearer` 照常
+- **协议**: `relaykit/dto/gemini_decisions.go` — body 按 `{model, input, questions{}}` 原样透传(input/questions 存 RawMessage,不深解析);轻校验:model 必填、input 存在、questions 1–1000 条且 type ∈ noul/choice/score,题型深层语义(criteria 形状等)留给上游;`GetTokenCountMeta` 只抽 text/instructions/criteria 文本,media 走 FileMeta(base64 不进分词器)
+- **转发**: `relay/gemini_decisions_handler.go` — 模型映射(`ModelMappedHelper`)→ requestplugin Outbound/Egress → 参数覆盖(覆盖后再校验)→ `adaptor.DoRequest`;`relay/channel/gemini/adaptor.go` `GetRequestURL` 按 RelayMode 返回 `{base}/v1beta/decisions`(端点 v1beta 专用、模型在 body 不在 path),渠道密钥经 `x-goog-api-key` 沿用
+- **计费**: 响应 usage 字段为 `usage{total_input_tokens, total_output_tokens, total_cached_tokens, total_tokens}`(注意不是 generateContent 的 usageMetadata 命名)→ `dto.Usage{PromptTokens, CompletionTokens(恒 0), PromptTokensDetails.CachedTokens}`;内置价格 `setting/billing_setting/builtin_billing.go` `"gemini-decision-1": tier("base", p * 0.1)`(官方 $0.10/1M 输入;缓存读取不单列、留在 p 同价,输出恒 0 免费);usage 缺失/负数/超 int32/缓存超输入 → 502 并退款,渠道重试只结算一次;别名请求按 fork 语义以别名计价(需为别名配表达式或倍率)
+- **业务拒绝**: 响应 `promptFeedback.blockReason` 置 `PerformanceBusinessRejection` + admin reject reason,与 generateContent 路径一致
+- **测试**: `router/gemini_decisions_test.go` — 三种鉴权样式、模型映射 + 别名计价、重试单次结算、校验 400、缺 usage 502 退款、上游错误透传
+- **限制**: 仅 `ChannelTypeGemini` 渠道(Vertex 未接,Decisions 在 Vertex 的可用性未验证);协议无流式;`RelayModeGeminiDecisions` 下 `GetRequestURL` 短路于版本判断之前,不受渠道 gemini 版本设置影响
+
 ## 构建与部署
 
 - 推送 `custom/**` 分支或手动触发 `Build custom image` workflow
@@ -52,7 +65,7 @@ fork 版补丁(仅原生单请求路径,gjson 后处理)已从合并结果中移
 1. 从新标签(如 `v1.0.0-rc.4x`)拉新分支
 2. 确认 `NativeGeminiEmbeddingHandler` 是否仍丢弃 usageMetadata(若上游已修,该补丁可弃)
 3. 重放 fork 提交(gemini 补丁 + workflow + 本文档),更新 workflow 中的 tag
-4. fork 自有文件(`model/request_detail.go`、`middleware/body_capture*.go`、`controller/request_detail.go`、`model/model_route.go`、`setting/model_route_setting/`)与上游无交集,rebase 冲突面主要在 `router/*`、`model/option.go`、`model/main.go`、`model/channel_cache.go`、`model/ability.go`、`middleware/distributor.go`、`relay/common/relay_info.go`、`relay/helper/price.go`、`controller/model.go`、`middleware/access_token_routes.go`、`service/system_task.go` 的少量插入行
+4. fork 自有文件(`model/request_detail.go`、`middleware/body_capture*.go`、`controller/request_detail.go`、`model/model_route.go`、`setting/model_route_setting/`、`relay/gemini_decisions_handler.go`、`relaykit/dto/gemini_decisions.go`、`router/gemini_decisions_test.go`)与上游无交集,rebase 冲突面主要在 `router/*`、`model/option.go`、`model/main.go`、`model/channel_cache.go`、`model/ability.go`、`middleware/distributor.go`、`middleware/auth.go`、`relay/common/relay_info.go`、`relay/helper/price.go`、`relay/helper/valid_request.go`、`relay/constant/relay_mode.go`、`relay/channel/gemini/adaptor.go`、`controller/relay.go`、`controller/model.go`、`middleware/access_token_routes.go`、`service/system_task.go`、`setting/billing_setting/builtin_billing.go` 的少量插入行
 
 ### rc.44→rc.45 合并记录(2026-10-20)
 

@@ -221,6 +221,10 @@ func SetRelayRouter(router *gin.Engine) {
 		relayGeminiRouter.POST("/models/*path", func(c *gin.Context) {
 			controller.Relay(c, types.RelayFormatGemini)
 		})
+		// Gemini Decisions API: the model rides in the body, not the path.
+		relayGeminiRouter.POST("/decisions", func(c *gin.Context) {
+			controller.Relay(c, types.RelayFormatGeminiDecisions)
+		})
 	}
 }
 
