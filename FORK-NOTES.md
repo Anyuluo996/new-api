@@ -54,6 +54,14 @@ fork 版补丁(仅原生单请求路径,gjson 后处理)已从合并结果中移
 - **测试**: `router/gemini_decisions_test.go` — 三种鉴权样式、模型映射 + 别名计价、重试单次结算、校验 400、缺 usage 502 退款、上游错误透传
 - **限制**: 仅 `ChannelTypeGemini` 渠道(Vertex 未接,Decisions 在 Vertex 的可用性未验证);协议无流式;`RelayModeGeminiDecisions` 下 `GetRequestURL` 短路于版本判断之前,不受渠道 gemini 版本设置影响
 
+### rc.52 发布后修复合入 + Decisions 功能并线(2026-12-09)
+
+合并 `upstream/main`(rc.52 tag 04dfcbb7 之后 9 个发布后修复,无新 tag,基线保持 rc.52),同时并入 `feat/gemini-decisions`(Gemini Decisions API 透传,见上文功能章节)。两次合并均零手工冲突:
+
+- 上游 9 修复:自定义页脚 HTML 走 HtmlContent 消毒(#8558)、Claude 流开始输出后不再换渠道重试(#8550)、Redis 限流取消返回 499(#8512)、gemini 流仅在专用终止块发 finish_reason(#8522)、/pg/ 路径规范化(#8534)、订阅用量结算封顶替代拒绝(#8523)、任务状态索引查未完成任务(#8529)、首个非空流输出记首响应时间(#8531)、VolcEngine 上游模型发现(#8306)
+- 冲突面全部自动合并;fork 的 `relay/gemini_decisions_handler.go` 为新文件与上游无交集,`valid_request.go`/`relay_mode.go`/`relay_info.go`/`controller/relay.go` 的插入行上游未触及
+- 验证:`go build ./...`、`cd relaykit && GOWORK=off go build ./...` 通过;`router`/`relay/...`/`middleware/...`/`setting/billing_setting`/`controller` 测试与 `relaykit` 全量测试通过(含上游新增 subscription_settle、stream_first_response 用例);`relay/channel` 整包中 `TestUpstreamGetBody_HTTP2RetryAfterGracefulGoAway_PassThrough` 在 Windows 本地时序性偶发失败(GOAWAY 重连断言,约 20-30% 轮次),合并前 rc52 树同样复现(同轮采样 33% vs 20%),系同族平台 flake(参见 rc.45→rc.47 记录的 `...CannotRetryWithoutGetBody`),CI(Linux)不受影响
+
 ## 构建与部署
 
 - 推送 `custom/**` 分支或手动触发 `Build custom image` workflow
