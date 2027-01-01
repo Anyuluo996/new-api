@@ -70,7 +70,7 @@ export function CommonLogMobileCard<TData>(props: {
   const displayable = isDisplayableLogType(log.type)
   const timing = isTimingLogType(log.type)
   const model = formatModelName(log)
-  const config = getLogTypeConfig(log.type)
+  const config = getLogTypeConfig(log.type, other)
   const group = log.group || other?.group || ''
   const groupRatio =
     other?.user_group_ratio != null && other.user_group_ratio !== -1
@@ -236,7 +236,7 @@ export function CommonLogMobileCard<TData>(props: {
                   label={field.value}
                   copyable={false}
                   icon={KeyRound}
-                  className='border-border/60 bg-muted/30 text-foreground max-w-full rounded-md border px-1.5 py-0.5 text-sm'
+                  className='border-border/60 bg-muted/30 text-foreground max-w-full border px-1.5 py-0.5 text-sm'
                 />
               )
             }
