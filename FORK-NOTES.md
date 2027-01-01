@@ -1,8 +1,8 @@
 # Fork 说明(自用构建)
 
 上游: https://github.com/QuantumNous/new-api
-基础标签: `v1.0.0-rc.52`(upstream/main 与 tag 同点 04dfcbb7,2026-11-29 合入)
-分支: `custom/rc52-gemini-embed-usage`
+基础标签: `v1.0.0`(upstream/main ed47b314 = v1.0.0 tag + 6 个发布后修复,2027-01-02 合入)
+分支: `custom/v1.0.0-gemini-embed-usage`
 
 ## 改动内容
 
@@ -63,10 +63,23 @@ fork 版补丁(仅原生单请求路径,gjson 后处理)已从合并结果中移
 - 冲突面全部自动合并;fork 的 `relay/gemini_decisions_handler.go` 为新文件与上游无交集,`valid_request.go`/`relay_mode.go`/`relay_info.go`/`controller/relay.go` 的插入行上游未触及
 - 验证:`go build ./...`、`cd relaykit && GOWORK=off go build ./...` 通过;`router`/`relay/...`/`middleware/...`/`setting/billing_setting`/`controller` 测试与 `relaykit` 全量测试通过(含上游新增 subscription_settle、stream_first_response 用例);`relay/channel` 整包中 `TestUpstreamGetBody_HTTP2RetryAfterGracefulGoAway_PassThrough` 在 Windows 本地时序性偶发失败(GOAWAY 重连断言,约 20-30% 轮次),合并前 rc52 树同样复现(同轮采样 33% vs 20%),系同族平台 flake(参见 rc.45→rc.47 记录的 `...CannotRetryWithoutGetBody`),CI(Linux)不受影响
 
+### rc.52→v1.0.0 合并记录(2027-01-02)
+
+合并 `upstream/main`(v1.0.0 正式版 tag 之后的 ed47b314,含 rc.53 + v1.0.0 共 141 提交、v1.0.0 后 6 个发布后修复;908 文件 +48335/−17182),冲突与处置:
+
+- `model/channel_cache.go`:上游重写加权随机选择——缓存按优先级降序带(band)单次遍历定位重试档位,免 map/sort 分配。处置:fork `routeWeight` 钩子保留——排序快路径选中 band 后以 `sumWeight = bandWeight + Σ(routeWeight−GetWeight)` 差值重算总权重,未排序回退与最终选取循环均直接用 routeWeight,加总与选取口径一致;零权重平滑语义不变(路由权重只在 `target.Weight > 0` 时存储,只会抬高权重,无 `rand.Intn` 负值风险);上游新增导出的 `PickWeightedChannel`(plugin_read.go 调用,无别名上下文)保持上游原样(git 自动合并曾把 fork 的 routeWeight 调用错位带入该函数,已还原 `GetWeight`)
+- `controller/model.go`:上游引入 `modelListPolicy`(token 模型限制 + 未设倍率容忍)。处置:fork 别名注入(`routedModelAliases`)保留在 models 构建后;别名计价并入 policy fallback——`priced = helper.HasModelBillingConfig(modelName) || routedAliasSet[modelName]`(`prices` 在别名注入前计算,别名必走 fallback),循环条件取上游 `policy.allows`;token 模型限制仍按 `policy.models[name]` 正常约束别名
+- `relay/channel/gemini/adaptor.go`:上游 `GetRequestURL` 重构(新增 `common.EncodeModelPath` 路径合法编码 + `isEmbeddingRequest` 按解析后请求类型判断,取代 fork 的前缀串判断)。处置:取上游新版函数体,fork 的 Decisions 分支嫁接在编码之后、embedding 判断之前(embedding 分支与 imagen 分支的 `info.UpstreamModelName` 串接同步改用 `encodedModel`)
+- `relay/common/relay_info.go`:双方同位各增函数,union 保留——fork `GenRelayInfoGeminiDecisions` + 上游 `IsNativeGeminiEmbedding`;fork 的 `ModelRouted`/`ContextKeyRoutedModel` 改写块不受影响
+- `web/src/components/ui/combobox-input.tsx`:上游 `computeDropdownLayout`/`getFixedContainingBlock` 重写是 fork 弹窗内下拉定位修复的超集(transform 弹窗 containing block + 上下翻转 + maxHeight + 移动端 visualViewport),整取上游版本
+- 6 个 `web/src/i18n/locales/*.json`:沿用三方 JSON union 脚本——上游权威(净增后每语言 7935 key,含删除 2 个 Electron 相关 key),fork 62 个 key 追加块保留,共有键零分歧,合并后每语言 7997 key;六语言 JSON 解析与 fork key 抽查通过
+- 上游重点变更:v1.0.0 正式版(2026-12-31)、Electron 桌面端退役(#8916)、控制台圆角统一(#8930)、渠道卡片与优先级拖拽重做(#8931)、dashboard 用量趋势/排行/输入缓存率(#8922)、渠道「无输出失败不扣费」开关(默认关)、OpenAI custom tools 在 Chat Completions/Responses 双向互转(#8520)、任务/提供商插件只读 GET 路由(#8616)、`PLUGIN_CONCURRENCY`/`PLUGIN_MAX_PARKED`/`PLUGIN_IDLE_POOL_SIZE` 环境变量、holiday-cn 节假日计费表达式(pkg/billingexpr)、prompt cache 计费、pluginkit OIDC、gpt-6.3-astra 参数规则、happywan 视频模型、AstrLink 一键导入、Epay RSA 可跳过 create-response 校验(#8933);依赖面 x/net v0.55→v0.65、x/crypto v0.61、moego alpha.6 等
+- 验证:`go build ./...`、`cd relaykit && GOWORK=off go build ./...`、`go vet` model/controller/relay 通过;`service`/`authz`/`model`/`billing_setting`/`model_route_setting`/`router`/`dto`/`middleware`/`relaykit` 全量测试通过;`relay/channel` 整包中 `TestUpstreamGetBody_HTTP2RetryAfterGracefulGoAway_PassThrough` 偶发 wsarecv 连接中断(采样 3 连挂→A/B 交替复测双侧全过→整包 3 轮 1 挂,与 rc.52 记录的同族 20-30% Windows 环境瞬时 flake 一致;测试文件、`api_request.go`、x/net 版本三方树完全相同,排除代码回归),CI(Linux)不受影响;`controller` 包 `TestAuditDatabaseMatrix`/`TestAdminUserRisk*`/`TestAdminUserVerificationPolicy`/`TestSecurityLoginCodeCompletesOnce` 等 Windows 上 TempDir 清理 unlinkat 失败(audit.db 句柄未释放,2026-12-09 已记录的同族问题),本轮 rc52 基线树与 upstream/main 裸树同日复现同样失败,断言本体全过,系上游测试套件在 Windows 的既有文件锁问题,CI(Linux)不受影响
+
 ## 构建与部署
 
 - 推送 `custom/**` 分支或手动触发 `Build custom image` workflow
-- 产物: `ghcr.io/anyuluo996/new-api:rc52-gemini-embed-usage` + Release 附件镜像 tar.gz(docker load 兜底)
+- 产物: `ghcr.io/anyuluo996/new-api:v1.0.0-gemini-embed-usage` + Release 附件镜像 tar.gz(docker load 兜底)
 - wo4: `/root/new-api/docker-compose.yml` 的 image 字段指向上述镜像
 
 ## 升级到新上游版本时
