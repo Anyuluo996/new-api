@@ -166,15 +166,15 @@ func isEmbeddingRequest(info *relaycommon.RelayInfo) bool {
 }
 
 func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
+	// The Decisions API is v1beta-only and takes the model in the body, not
+	// the path, so model-name path validation does not apply to it.
+	if info.RelayMode == constant.RelayModeGeminiDecisions {
+		return fmt.Sprintf("%s/v1beta/decisions", info.ChannelBaseUrl), nil
+	}
+
 	encodedModel, ok := common.EncodeModelPath(info.UpstreamModelName)
 	if !ok {
 		return "", errors.New("invalid upstream model name")
-	}
-
-	// The Decisions API is v1beta-only and takes the model in the body, not
-	// the path.
-	if info.RelayMode == constant.RelayModeGeminiDecisions {
-		return fmt.Sprintf("%s/v1beta/decisions", info.ChannelBaseUrl), nil
 	}
 
 	version := model_setting.GetGeminiVersionSetting(info.UpstreamModelName)

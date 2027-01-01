@@ -218,8 +218,9 @@ func GetRandomSatisfiedChannel(
 	}
 
 	// Fork: 模型路由——别名命中的渠道按路由目标的权重设置参与加权随机(未配置则用渠道自身权重)
+	// 已持有 channelSyncLock.RLock,查权重须用无锁变体,嵌套 RLock 遇等待中的写锁会死锁
 	routeWeight := func(channel *Channel) int {
-		if weight, ok := GetModelRouteChannelWeight(model, channel.Id); ok {
+		if weight, ok := getModelRouteChannelWeightLocked(model, channel.Id); ok {
 			return int(weight)
 		}
 		return channel.GetWeight()

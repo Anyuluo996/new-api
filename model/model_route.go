@@ -56,6 +56,13 @@ var routeChannelWeights map[string]map[int]uint
 func GetModelRouteChannelWeight(alias string, channelId int) (uint, bool) {
 	channelSyncLock.RLock()
 	defer channelSyncLock.RUnlock()
+	return getModelRouteChannelWeightLocked(alias, channelId)
+}
+
+// getModelRouteChannelWeightLocked is GetModelRouteChannelWeight for callers
+// that already hold channelSyncLock (at least for read): Go's writer-preferring
+// RWMutex deadlocks a nested RLock when a writer is waiting.
+func getModelRouteChannelWeightLocked(alias string, channelId int) (uint, bool) {
 	if routeChannelWeights == nil {
 		return 0, false
 	}
