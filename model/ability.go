@@ -1,13 +1,17 @@
 package model
 
 import (
+	"context"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/setting/model_route_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/samber/lo"
@@ -27,13 +31,30 @@ type Ability struct {
 
 type AbilityWithChannel struct {
 	Ability
-	ChannelType int `json:"channel_type"`
+	ChannelType    int     `json:"channel_type"`
+	TaskSetting    *string `json:"-"`
+	PluginSettings *string `json:"-"`
 }
 
 func GetAllEnableAbilityWithChannels() ([]AbilityWithChannel, error) {
+	return enabledPricingAbilities(nil, nil)
+}
+
+func enabledPricingAbilities(models, groups []string) ([]AbilityWithChannel, error) {
 	var abilities []AbilityWithChannel
-	err := DB.Table("abilities").
-		Select("abilities.*, channels.type as channel_type").
+	query := DB.Table("abilities")
+	if len(models) > 0 && len(models) <= 1000 {
+		query = query.Where("abilities.model IN ?", models)
+	}
+	if len(groups) > 0 {
+		query = query.Where("abilities."+commonGroupCol+" IN ?", groups)
+	}
+	err := query.
+		// Read bindings in the same snapshot as enabled groups. A later
+		// channel-cache lookup can miss a just-enabled provider.
+		Select("abilities.*, channels.type as channel_type, CASE WHEN channels.type IN (?, ?) THEN channels.setting END as task_setting, "+
+			"CASE WHEN channels.type = ? THEN channels.settings END as plugin_settings",
+			constant.ChannelTypeTaskPlugin, constant.ChannelTypeNewAPI, constant.ChannelTypeTaskPlugin).
 		Joins("left join channels on abilities.channel_id = channels.id").
 		Where("abilities.enabled = ?", true).
 		Scan(&abilities).Error
@@ -45,6 +66,46 @@ func GetGroupEnabledModels(group string) []string {
 	// Find distinct models
 	DB.Table("abilities").Where(commonGroupCol+" = ? and enabled = ?", group, true).Distinct("model").Pluck("model", &models)
 	return models
+}
+
+// PluginReadChannels retains the channel and group behind each visible
+// model. A model name alone cannot establish which plugin or project owns it.
+func PluginReadChannels(ctx context.Context, groups []string, pinnedID int) ([]Channel, map[int][]Ability, error) {
+	if len(groups) == 0 {
+		return nil, nil, nil
+	}
+	db := DB.WithContext(ctx)
+	channels := db.Model(&Channel{}).Where("type = ? AND status = ?", constant.ChannelTypeTaskPlugin, common.ChannelStatusEnabled)
+	if pinnedID != 0 {
+		channels = channels.Where("id = ?", pinnedID)
+	}
+	var abilities []Ability
+	err := db.Select("group", "model", "channel_id").
+		Where(map[string]any{"group": groups, "enabled": true}).
+		Where("channel_id IN (?)", channels.Select("id")).Find(&abilities).Error
+	if err != nil {
+		return nil, nil, err
+	}
+	byChannel := make(map[int][]Ability)
+	var ids []int
+	for _, ability := range abilities {
+		// Some database collations compare group names case-insensitively.
+		if !slices.Contains(groups, ability.Group) {
+			continue
+		}
+		if _, seen := byChannel[ability.ChannelId]; !seen {
+			ids = append(ids, ability.ChannelId)
+		}
+		byChannel[ability.ChannelId] = append(byChannel[ability.ChannelId], ability)
+	}
+	if len(ids) == 0 {
+		return nil, nil, nil
+	}
+	// Load credentials only for a selected upstream, never for discovery.
+	var result []Channel
+	err = channels.Select("id", "type", "base_url", "setting", "settings", "group", "models", "priority", "weight").
+		Where("id IN ?", ids).Find(&result).Error
+	return result, byChannel, err
 }
 
 // IsModelConfiguredForGroups checks enabled and disabled channel abilities for
@@ -138,49 +199,105 @@ func GetChannel(
 		}
 		abilities = filterAbilitiesByConstraints(abilities, model, filters)
 	}
-	if len(abilities) > 0 {
-		priorities := make([]int64, 0)
-		seen := make(map[int64]bool)
-		for _, ability := range abilities {
-			priority := int64(0)
-			if ability.Priority != nil {
-				priority = *ability.Priority
-			}
-			if !seen[priority] {
-				seen[priority] = true
-				priorities = append(priorities, priority)
-			}
-		}
-		sort.Slice(priorities, func(i, j int) bool { return priorities[i] > priorities[j] })
-		if retry >= len(priorities) {
-			retry = len(priorities) - 1
-		}
-		targetPriority := priorities[retry]
-		abilities = lo.Filter(abilities, func(ability Ability, _ int) bool {
-			return ability.Priority == nil && targetPriority == 0 || ability.Priority != nil && *ability.Priority == targetPriority
-		})
+	return selectChannelFromAbilities(abilities, retry)
+}
+
+// GetChannelForRoute selects a channel for a model route alias when the
+// memory cache is disabled. Abilities of every target model are merged in
+// configured target order (first target wins per channel, tag-filtered),
+// then run through the same constraint filter and priority-tier weighted
+// selection as GetChannel.
+func GetChannelForRoute(
+	group string,
+	route model_route_setting.ModelRoute,
+	retry int,
+	filters []dto.ChannelFilter,
+) (*Channel, error) {
+	models := make([]string, 0, len(route.Targets))
+	for _, target := range route.Targets {
+		models = append(models, target.Model)
 	}
-	channel := Channel{}
-	if len(abilities) > 0 {
-		// Randomly choose one
-		weightSum := uint(0)
-		for _, ability_ := range abilities {
-			weightSum += ability_.Weight + 10
-		}
-		// Randomly choose one
-		weight := common.GetRandomInt(int(weightSum))
-		for _, ability_ := range abilities {
-			weight -= int(ability_.Weight) + 10
-			//log.Printf("weight: %d, ability weight: %d", weight, *ability_.Weight)
-			if weight <= 0 {
-				channel.Id = ability_.ChannelId
-				break
+	var abilities []Ability
+	err := DB.Where(commonGroupCol+" = ? and model in ? and enabled = ?", group, models, true).Order("priority DESC, weight DESC").Find(&abilities).Error
+	if err != nil {
+		return nil, err
+	}
+	abilities = filterRouteAbilities(abilities, route)
+	abilities = filterAbilitiesByConstraints(abilities, route.Name, filters)
+	return selectChannelFromAbilities(abilities, retry)
+}
+
+func filterRouteAbilities(abilities []Ability, route model_route_setting.ModelRoute) []Ability {
+	byModel := make(map[string][]Ability, len(route.Targets))
+	for _, ability := range abilities {
+		byModel[ability.Model] = append(byModel[ability.Model], ability)
+	}
+	merged := make([]Ability, 0, len(abilities))
+	seen := make(map[int]bool)
+	for _, target := range route.Targets {
+		for _, ability := range byModel[target.Model] {
+			if seen[ability.ChannelId] {
+				continue
 			}
+			if !routeTargetTagMatches(target.Tag, ability.Tag) {
+				continue
+			}
+			seen[ability.ChannelId] = true
+			// Fork: 模型路由——目标显式权重替换渠道自身权重参与加权随机
+			if target.Weight > 0 {
+				ability.Weight = target.Weight
+			}
+			merged = append(merged, ability)
 		}
-	} else {
+	}
+	return merged
+}
+
+// selectChannelFromAbilities picks one channel from already filtered
+// candidate abilities: retry indexes into the distinct priority tiers
+// (highest first) and channels inside a tier compete by weighted random.
+func selectChannelFromAbilities(abilities []Ability, retry int) (*Channel, error) {
+	channel := Channel{}
+	if len(abilities) == 0 {
 		return nil, nil
 	}
-	err = DB.First(&channel, "id = ?", channel.Id).Error
+	priorities := make([]int64, 0)
+	seen := make(map[int64]bool)
+	for _, ability := range abilities {
+		priority := int64(0)
+		if ability.Priority != nil {
+			priority = *ability.Priority
+		}
+		if !seen[priority] {
+			seen[priority] = true
+			priorities = append(priorities, priority)
+		}
+	}
+	sort.Slice(priorities, func(i, j int) bool { return priorities[i] > priorities[j] })
+	if retry >= len(priorities) {
+		retry = len(priorities) - 1
+	}
+	targetPriority := priorities[retry]
+	abilities = lo.Filter(abilities, func(ability Ability, _ int) bool {
+		return ability.Priority == nil && targetPriority == 0 || ability.Priority != nil && *ability.Priority == targetPriority
+	})
+	if len(abilities) == 0 {
+		return nil, nil
+	}
+	// Randomly choose one
+	weightSum := uint(0)
+	for _, ability_ := range abilities {
+		weightSum += ability_.Weight + 10
+	}
+	weight := common.GetRandomInt(int(weightSum))
+	for _, ability_ := range abilities {
+		weight -= int(ability_.Weight) + 10
+		if weight <= 0 {
+			channel.Id = ability_.ChannelId
+			break
+		}
+	}
+	err := DB.First(&channel, "id = ?", channel.Id).Error
 	return &channel, err
 }
 
@@ -235,7 +352,7 @@ func identityFilterRequiresKey(filters []dto.ChannelFilter) bool {
 }
 
 func (channel *Channel) AddAbilities(tx *gorm.DB) error {
-	models_ := strings.Split(channel.Models, ",")
+	models_ := channel.GetModels()
 	groups_ := strings.Split(channel.Group, ",")
 	abilitySet := make(map[string]struct{})
 	abilities := make([]Ability, 0, len(models_))

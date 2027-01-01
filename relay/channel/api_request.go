@@ -398,7 +398,10 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	if err = signUpstreamRequest(a, c, info, req.Method, req.URL, req.Header); err != nil {
 		return nil, err
 	}
+	upstreamStart := time.Now()
 	resp, err := doRequest(c, req, info)
+	// Fork: 记录上游耗时(ms)供请求详情中间件读取;渠道重试时覆盖为最后一次
+	c.Set(string(appconstant.ContextKeyUpstreamLatencyMs), int(time.Since(upstreamStart).Milliseconds()))
 	if err != nil {
 		return nil, fmt.Errorf("do request failed: %w", err)
 	}
@@ -431,7 +434,10 @@ func DoFormRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBod
 	if err = signUpstreamRequest(a, c, info, req.Method, req.URL, req.Header); err != nil {
 		return nil, err
 	}
+	upstreamStart := time.Now()
 	resp, err := doRequest(c, req, info)
+	// Fork: 记录上游耗时(ms)供请求详情中间件读取;渠道重试时覆盖为最后一次
+	c.Set(string(appconstant.ContextKeyUpstreamLatencyMs), int(time.Since(upstreamStart).Milliseconds()))
 	if err != nil {
 		return nil, fmt.Errorf("do request failed: %w", err)
 	}

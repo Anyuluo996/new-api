@@ -3,9 +3,9 @@ package helper
 import (
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
@@ -64,8 +64,17 @@ func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) hostty
 
 func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens int, meta *types.TokenCountMeta) (hosttypes.PriceData, error) {
 	if info != nil {
-		if matched := resolveBillingModelName(info.GetOriginModelName()); matched != "" && matched != info.OriginModelName {
-			info.BillingModelName = matched
+		// Fork: 模型路由——命中路由时按渠道真实模型计价；改写名无 canonical 别名时直接以改写名计价
+		billingOrigin := info.GetOriginModelName()
+		if routed := common.GetContextKeyString(c, constant.ContextKeyRoutedModel); routed != "" {
+			billingOrigin = routed
+		}
+		if matched := resolveBillingModelName(billingOrigin); matched != "" {
+			if matched != info.OriginModelName {
+				info.BillingModelName = matched
+			}
+		} else if billingOrigin != info.OriginModelName {
+			info.BillingModelName = billingOrigin
 		}
 	}
 	billingModelName := info.GetBillingModelName()
@@ -213,19 +222,24 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hosttypes.PriceData, error) {
 	groupRatioInfo := HandleGroupRatio(c, info)
 
-	modelPrice, success := ratio_setting.GetModelPrice(info.OriginModelName, true)
+	// Fork: 模型路由——命中路由时按渠道真实模型计价
+	billingOrigin := info.OriginModelName
+	if routed := common.GetContextKeyString(c, constant.ContextKeyRoutedModel); routed != "" {
+		billingOrigin = routed
+	}
+	modelPrice, success := ratio_setting.GetModelPrice(billingOrigin, true)
 	usePrice := success
 	var modelRatio float64
 
 	if !success {
-		defaultPrice, ok := ratio_setting.GetDefaultModelPriceMap()[info.OriginModelName]
+		defaultPrice, ok := ratio_setting.GetDefaultModelPriceMap()[billingOrigin]
 		if ok {
 			modelPrice = defaultPrice
 			usePrice = true
 		} else {
 			var ratioSuccess bool
 			var matchName string
-			modelRatio, ratioSuccess, matchName = ratio_setting.GetModelRatio(info.OriginModelName)
+			modelRatio, ratioSuccess, matchName = ratio_setting.GetModelRatio(billingOrigin)
 			acceptUnsetRatio := false
 			if info.UserSetting.AcceptUnsetRatioModel {
 				acceptUnsetRatio = true
@@ -279,17 +293,7 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hostt
 }
 
 func HasModelBillingConfig(modelName string) bool {
-	if _, ok := ratio_setting.GetModelPrice(modelName, false); ok {
-		return true
-	}
-	if _, ok, _ := ratio_setting.GetModelRatio(modelName); ok {
-		return true
-	}
-	if billing_setting.GetBillingMode(modelName) != billing_setting.BillingModeTieredExpr {
-		return false
-	}
-	expr, ok := billing_setting.GetBillingExpr(modelName)
-	return ok && strings.TrimSpace(expr) != ""
+	return billing_setting.CurrentPrice(resolveBillingModelName(modelName), "").Ordinary()
 }
 
 // HasPriceOrRatioEntry reports whether name has a configured price, ratio, or
@@ -356,19 +360,10 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 	if endpoint, ok := value.(jsplugin.PinnedEndpoint); ok && !fixedPricing {
 		for _, candidate := range endpoint.Candidates {
 			pluginKey := candidate.Plugin.Meta.Key
-			if _, overridden := billing_setting.GetPluginBillingExpr(pluginKey, endpoint.Model); overridden {
-				continue
-			}
-			if _, overridden := billing_setting.GetPluginBillingExpr(pluginKey, endpoint.MappedModel); endpoint.MappedModel != "" && overridden {
-				continue
-			}
-			taskBillingModel := endpoint.Model
-			if billing_setting.GetBillingMode(taskBillingModel) != billing_setting.BillingModeTieredExpr {
-				taskBillingModel = endpoint.MappedModel
-			}
+			price := billing_setting.ResolveTaskPrice(pluginKey, endpoint.Model, endpoint.MappedModel, candidate.Plugin.Meta.RelaysModel(endpoint.Model))
 			// Task expressions return USD; ordinary expressions return USD *
 			// 1M. Even a constant without u() cannot safely serve both contracts.
-			if taskBillingModel == billingModelName {
+			if price.Source == billing_setting.TaskSourceModel && price.Model == billingModelName {
 				return hosttypes.PriceData{}, errors.New(i18n.T(c, i18n.MsgRelaySharedTaskPriceNeedsOverride, map[string]any{"Model": billingModelName, "Plugin": pluginKey}))
 			}
 		}

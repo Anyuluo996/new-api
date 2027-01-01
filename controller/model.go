@@ -21,6 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/model_route_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
@@ -230,7 +231,15 @@ func getModelListGroups(c *gin.Context) (modelListGroups, error) {
 	}, nil
 }
 
-func ListModels(c *gin.Context, modelType int) {
+// modelListPolicy applies the same token and pricing visibility rules to
+// the host model lists and to plugin-native model discovery.
+type modelListPolicy struct {
+	acceptUnsetPrice bool
+	limited          bool
+	models           map[string]bool
+}
+
+func requestModelListPolicy(c *gin.Context) modelListPolicy {
 	acceptUnsetRatioModel := operation_setting.SelfUseModeEnabled
 	if !acceptUnsetRatioModel {
 		userId := c.GetInt("id")
@@ -242,6 +251,23 @@ func ListModels(c *gin.Context, modelType int) {
 		}
 	}
 
+	limits, _ := common.GetContextKeyType[map[string]bool](c, constant.ContextKeyTokenModelLimit)
+	return modelListPolicy{
+		acceptUnsetPrice: acceptUnsetRatioModel,
+		limited:          common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled),
+		models:           limits,
+	}
+}
+
+func (p modelListPolicy) allows(name string, priced bool) bool {
+	if p.limited && !p.models[name] && !p.models[ratio_setting.RoutingMatchModelName(name)] {
+		return false
+	}
+	return p.acceptUnsetPrice || priced
+}
+
+func ListModels(c *gin.Context, modelType int) {
+	policy := requestModelListPolicy(c)
 	userModelNames := make([]string, 0)
 	groups, err := getModelListGroups(c)
 	if err != nil {
@@ -252,26 +278,29 @@ func ListModels(c *gin.Context, modelType int) {
 		return
 	}
 	ownerGroups := groups.ownerGroups
-	modelLimitEnable := common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled)
-	var tokenModelLimit map[string]bool
-	if modelLimitEnable {
-		s, ok := common.GetContextKey(c, constant.ContextKeyTokenModelLimit)
-		if ok {
-			tokenModelLimit, _ = s.(map[string]bool)
-		}
-		if tokenModelLimit == nil {
-			tokenModelLimit = map[string]bool{}
+	models := service.GetGroupsEnabledModels(ownerGroups)
+	var prices map[string]bool
+	if !policy.acceptUnsetPrice {
+		pin, _, _ := service.GetChannelConstraints(c).ResolvedPin()
+		prices, err = model.PricedTaskModels(models, ownerGroups, pin.ChannelId)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "get model pricing failed"})
+			return
 		}
 	}
-	models := service.GetGroupsEnabledModels(ownerGroups)
+	routedAliases := routedModelAliases(models)
+	models = append(models, routedAliases...)
+	routedAliasSet := make(map[string]bool, len(routedAliases))
+	for _, alias := range routedAliases {
+		routedAliasSet[alias] = true
+	}
 	for _, modelName := range models {
-		if modelLimitEnable {
-			matchingName := ratio_setting.RoutingMatchModelName(modelName)
-			if !tokenModelLimit[modelName] && !tokenModelLimit[matchingName] {
-				continue
-			}
+		priced, scoped := prices[modelName]
+		if !scoped && !policy.acceptUnsetPrice {
+			// Fork: 模型路由——别名按目标模型计价，自身无需倍率配置
+			priced = helper.HasModelBillingConfig(modelName) || routedAliasSet[modelName]
 		}
-		if !acceptUnsetRatioModel && !helper.HasModelBillingConfig(modelName) {
+		if !policy.allows(modelName, priced) {
 			continue
 		}
 		userModelNames = append(userModelNames, modelName)
@@ -328,6 +357,37 @@ func ListModels(c *gin.Context, modelType int) {
 			"object":  "list",
 		})
 	}
+}
+
+// routedModelAliases returns enabled route aliases that resolve to at least
+// one model already enabled in the caller's groups and are not real models
+// themselves, so /v1/models advertises them alongside real models.
+func routedModelAliases(models []string) []string {
+	routes := model_route_setting.GetModelRoutes()
+	if len(routes) == 0 {
+		return nil
+	}
+	enabled := make(map[string]bool, len(models))
+	for _, name := range models {
+		enabled[name] = true
+	}
+	aliases := make([]string, 0, len(routes))
+	for _, route := range routes {
+		if !route.Enabled || enabled[route.Name] {
+			continue
+		}
+		served := false
+		for _, target := range route.Targets {
+			if enabled[target.Model] {
+				served = true
+				break
+			}
+		}
+		if served {
+			aliases = append(aliases, route.Name)
+		}
+	}
+	return aliases
 }
 
 func ChannelListModels(c *gin.Context) {

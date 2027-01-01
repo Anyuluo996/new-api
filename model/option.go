@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/model_route_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/performance_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -51,6 +52,9 @@ func InitOptionMap() {
 	common.OptionMap["AutomaticDisableChannelEnabled"] = strconv.FormatBool(common.AutomaticDisableChannelEnabled)
 	common.OptionMap["AutomaticEnableChannelEnabled"] = strconv.FormatBool(common.AutomaticEnableChannelEnabled)
 	common.OptionMap["LogConsumeEnabled"] = strconv.FormatBool(common.LogConsumeEnabled)
+	common.OptionMap["DetailLogEnabled"] = strconv.FormatBool(common.DetailLogEnabled)
+	common.OptionMap["DetailLogMaxBodyKB"] = strconv.Itoa(common.DetailLogMaxBodyKB)
+	common.OptionMap["DetailLogRetentionDays"] = strconv.Itoa(common.DetailLogRetentionDays)
 	common.OptionMap["DisplayInCurrencyEnabled"] = strconv.FormatBool(common.DisplayInCurrencyEnabled)
 	common.OptionMap["DisplayTokenStatEnabled"] = strconv.FormatBool(common.DisplayTokenStatEnabled)
 	common.OptionMap["DrawingEnabled"] = strconv.FormatBool(common.DrawingEnabled)
@@ -285,6 +289,9 @@ func validateOptionValue(key string, value string) error {
 	if key == "MaxTokenAutoGroups" {
 		return setting.ValidateMaxTokenAutoGroups(value)
 	}
+	if key == model_route_setting.ModelRoutesOptionKey {
+		return model_route_setting.ValidateRoutesJSON(value)
+	}
 	return nil
 }
 
@@ -449,6 +456,8 @@ func updateOptionMap(key string, value string) (err error) {
 			common.QuotaRemindEnabled = boolValue
 		case "LogConsumeEnabled":
 			common.LogConsumeEnabled = boolValue
+		case "DetailLogEnabled":
+			common.DetailLogEnabled = boolValue
 		case "DisplayInCurrencyEnabled":
 			// 兼容旧字段：同步到新配置 general_setting.quota_display_type（运行时生效）
 			// true -> USD, false -> TOKENS
@@ -485,7 +494,10 @@ func updateOptionMap(key string, value string) (err error) {
 		case "DemoSiteEnabled":
 			operation_setting.DemoSiteEnabled = boolValue
 		case "SelfUseModeEnabled":
-			operation_setting.SelfUseModeEnabled = boolValue
+			if operation_setting.SelfUseModeEnabled != boolValue {
+				operation_setting.SelfUseModeEnabled = boolValue
+				InvalidatePricingCache()
+			}
 		case "ModelRequestRateLimitEnabled":
 			setting.ModelRequestRateLimitEnabled = boolValue
 		case "SMTPSSLEnabled":
@@ -549,6 +561,16 @@ func updateOptionMap(key string, value string) (err error) {
 		operation_setting.USDExchangeRate, _ = strconv.ParseFloat(value, 64)
 	case "MinTopUp":
 		operation_setting.MinTopUp, _ = strconv.Atoi(value)
+	case "DetailLogMaxBodyKB":
+		common.DetailLogMaxBodyKB, _ = strconv.Atoi(value)
+		if common.DetailLogMaxBodyKB <= 0 {
+			common.DetailLogMaxBodyKB = 64
+		}
+	case "DetailLogRetentionDays":
+		common.DetailLogRetentionDays, _ = strconv.Atoi(value)
+		if common.DetailLogRetentionDays < 0 {
+			common.DetailLogRetentionDays = 0
+		}
 	case "StripeApiSecret":
 		setting.StripeApiSecret = value
 	case "StripeWebhookSecret":
@@ -750,6 +772,9 @@ func handleConfigUpdate(key, value string) bool {
 	} else if configName == "billing_setting" {
 		InvalidatePricingCache()
 		ratio_setting.InvalidateExposedDataCache()
+	} else if configName == "model_route_setting" {
+		// Fork: 模型路由——路由变更后重建渠道缓存，别名注入与选择立即生效
+		InitChannelCache()
 	}
 
 	return true // 已处理
